@@ -52,6 +52,23 @@ def volume_ratio(volume: pd.Series, window: int = 20) -> pd.Series:
     return volume / baseline.replace(0, np.nan)
 
 
+def volume_ratio_time_of_day(volume: pd.Series, sessions: int = 20) -> pd.Series:
+    """
+    Intraday volume relative to the SAME time slot on the previous
+    `sessions` trading days (current session excluded).
+
+    Intraday volume is U-shaped (heavy at the open and close, light at
+    midday), so comparing a 12:00 bar with the bars just before it is
+    biased. Comparing it with earlier 12:00 bars removes that effect.
+    Requires a DatetimeIndex.
+    """
+    slot = volume.index.strftime("%H:%M")
+    baseline = volume.groupby(slot).transform(
+        lambda s: s.shift(1).rolling(window=sessions, min_periods=sessions).mean()
+    )
+    return volume / baseline.replace(0, np.nan)
+
+
 def trend_snapshot(
     close: pd.Series,
     volume: pd.Series,
@@ -60,6 +77,7 @@ def trend_snapshot(
     volume_window: int = 20,
     volume_threshold: float = 1.5,
     lookback: int = 5,
+    volume_mode: str = "bars",
 ) -> dict:
     """
     Summarises the trend state of one instrument as of its last bar.
@@ -73,12 +91,20 @@ def trend_snapshot(
     - signal: BUY when a fresh bullish short-term cross is volume
       confirmed and the long-term trend is up; SELL for the mirror case;
       otherwise WATCH (trend aligned, no fresh confirmed cross) or NEUTRAL.
+    - volume_mode: "bars" compares with the previous `volume_window` bars
+      (daily data); "time_of_day" compares with the same intraday slot
+      over the previous `volume_window` sessions.
     """
     aligned = pd.concat([close.rename("close"), volume.rename("volume")], axis=1).dropna()
     close, volume = aligned["close"], aligned["volume"]
 
-    result: dict = {"bars": int(len(close))}
-    vr = volume_ratio(volume, volume_window)
+    result: dict = {"bars": int(len(close)), "volume_mode": volume_mode}
+    if volume_mode == "bars":
+        vr = volume_ratio(volume, volume_window)
+    elif volume_mode == "time_of_day":
+        vr = volume_ratio_time_of_day(volume, volume_window)
+    else:
+        raise ValueError(f"unknown volume_mode {volume_mode!r}")
     result["volume_ratio"] = _last_float(vr)
 
     for label, (f, s) in (("short", short_pair), ("long", long_pair)):
@@ -98,6 +124,7 @@ def trend_snapshot(
                 "direction": "bullish" if crosses.iloc[pos] > 0 else "bearish",
                 "bars_ago": int(len(crosses) - 1 - pos),
                 "date": str(crosses.index[pos])[:10],
+                "time": str(crosses.index[pos])[11:16] or None,
                 "volume_ratio": _safe_float(vr.iloc[pos]),
             }
         else:

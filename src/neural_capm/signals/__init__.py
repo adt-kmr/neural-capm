@@ -4,7 +4,8 @@ from neural_capm.signals.technical import (
     compute_sma,
     detect_crossovers,
     volume_ratio,
+    volume_ratio_time_of_day,
     trend_snapshot,
 )
 
-__all__ = ["compute_sma", "detect_crossovers", "volume_ratio", "trend_snapshot"]
+__all__ = ["compute_sma", "detect_crossovers", "volume_ratio", "volume_ratio_time_of_day", "trend_snapshot"]

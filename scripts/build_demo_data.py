@@ -27,25 +27,113 @@ from neural_capm.finance.capm import compute_static_beta  # noqa: E402
 from neural_capm.finance.kalman_beta import compute_kalman_beta  # noqa: E402
 from neural_capm.finance.rolling_beta import compute_rolling_beta  # noqa: E402
 from neural_capm.signals.technical import trend_snapshot  # noqa: E402
+from neural_capm.data.universe import DEMO_UNIVERSE as UNIVERSE, INDEX_TICKER, is_financial  # noqa: E402
+from neural_capm.screening import (  # noqa: E402
+    TIMEFRAMES, compute_metrics, decide, evaluate_quality, statements_from_yfinance,
+)
 
 OUT_DIR = ROOT / "app" / "data"
 TABLES = ROOT / "results" / "tables"
-INDEX_TICKER = "^NSEI"
+LIVE_DIR = ROOT / "data" / "live"
+QUALITY_THRESHOLD = 0.65
 
-UNIVERSE = {
-    "RELIANCE.NS": ("Reliance Industries", "Energy"),
-    "TCS.NS": ("Tata Consultancy Services", "Information Technology"),
-    "HDFCBANK.NS": ("HDFC Bank", "Financials"),
-    "INFY.NS": ("Infosys", "Information Technology"),
-    "ICICIBANK.NS": ("ICICI Bank", "Financials"),
-    "HINDUNILVR.NS": ("Hindustan Unilever", "Consumer Staples"),
-    "ITC.NS": ("ITC", "Consumer Staples"),
-    "LT.NS": ("Larsen & Toubro", "Industrials"),
-    "SBIN.NS": ("State Bank of India", "Financials"),
-    "BHARTIARTL.NS": ("Bharti Airtel", "Communication Services"),
-    "MARUTI.NS": ("Maruti Suzuki", "Consumer Discretionary"),
-    "SUNPHARMA.NS": ("Sun Pharmaceutical", "Health Care"),
-}
+
+def _trim_snapshot(snap: dict, df: pd.DataFrame) -> dict:
+    def cross(c):
+        if c is None:
+            return None
+        return {k: c[k] for k in ("direction", "bars_ago", "date", "time")} | {"volume_ratio": r(c["volume_ratio"], 3)}
+
+    return {
+        "signal": snap["signal"],
+        "volume_confirmed": snap["volume_confirmed"],
+        "volume_ratio": r(snap["volume_ratio"], 3),
+        "volume_mode": snap["volume_mode"],
+        "bars": snap["bars"],
+        "last_bar": str(df.index[-1])[:16],
+        "close": r(df["Close"].iloc[-1], 2),
+        "short": {"trend": snap["short"]["trend"], "fast": snap["short"]["fast"], "slow": snap["short"]["slow"],
+                  "fast_value": r(snap["short"]["fast_value"], 2), "slow_value": r(snap["short"]["slow_value"], 2),
+                  "last_cross": cross(snap["short"]["last_cross"])},
+        "long": {"trend": snap["long"]["trend"], "fast": snap["long"]["fast"], "slow": snap["long"]["slow"],
+                 "fast_value": r(snap["long"]["fast_value"], 2), "slow_value": r(snap["long"]["slow_value"], 2),
+                 "last_cross": cross(snap["long"]["last_cross"])},
+    }
+
+
+def build_decision() -> None:
+    """Combines live fundamentals and multi-timeframe bars into app/data/decision.json."""
+    meta_path = LIVE_DIR / "meta.json"
+    if not meta_path.exists():
+        print("  data/live missing - run scripts/fetch_market_data.py to enable the decision page")
+        return
+    meta = json.loads(meta_path.read_text())
+    fdir = LIVE_DIR / "fundamentals"
+
+    def bars(tf, ticker):
+        path = LIVE_DIR / "bars" / tf / f"{ticker.replace('.', '_').replace('^', '')}.csv"
+        if not path.exists():
+            return None
+        df = pd.read_csv(path, index_col=0, parse_dates=True).dropna()
+        return df if len(df) else None
+
+    rows = []
+    for ticker, (name, sector) in UNIVERSE.items():
+        print(f"  decision {ticker}")
+        stem = ticker.replace(".", "_")
+        st = statements_from_yfinance(
+            pd.read_csv(fdir / f"{stem}_financials.csv", index_col=0),
+            pd.read_csv(fdir / f"{stem}_balance_sheet.csv", index_col=0),
+            pd.read_csv(fdir / f"{stem}_cashflow.csv", index_col=0),
+        )
+        # csv round-trip turns column dates into strings; statements_from_yfinance sorts them as text (ISO dates sort correctly)
+        info = json.loads((fdir / f"{stem}_info.json").read_text())
+        market = {
+            "pe": info.get("trailingPE"), "roe_ttm": info.get("returnOnEquity"), "roa_ttm": info.get("returnOnAssets"),
+            "promoter": info.get("heldPercentInsiders"), "institutional": info.get("heldPercentInstitutions"),
+        }
+        metrics = compute_metrics(st, market)
+        quality = evaluate_quality(metrics, financial=is_financial(sector))
+
+        snaps, trimmed = {}, {}
+        for tf in TIMEFRAMES:
+            df = bars(tf, ticker)
+            if df is None:
+                continue
+            mode = "bars" if tf == "1d" else "time_of_day"
+            snaps[tf] = trend_snapshot(df["Close"], df["Volume"], volume_mode=mode)
+            trimmed[tf] = _trim_snapshot(snaps[tf], df)
+
+        daily = bars("1d", ticker)
+        intraday = bars("5m", ticker)
+        last_price = intraday["Close"].iloc[-1] if intraday is not None else daily["Close"].iloc[-1]
+        last_time = str((intraday if intraday is not None else daily).index[-1])[:16]
+        prev_close = daily["Close"].iloc[-1] if daily is not None else None
+        if daily is not None and intraday is not None and str(daily.index[-1].date()) == last_time[:10]:
+            prev_close = daily["Close"].iloc[-2]
+
+        rows.append({
+            "ticker": ticker, "symbol": ticker.replace(".NS", ""), "name": name, "sector": sector,
+            "last_price": r(last_price, 2), "last_time": last_time,
+            "change": r(last_price / prev_close - 1) if prev_close else None,
+            "quality": quality,
+            "fiscal_years": st["years"],
+            "timeframes": trimmed,
+            "decision": decide(quality["score"], snaps, QUALITY_THRESHOLD),
+            "daily": {"dates": [d.strftime("%Y-%m-%d") for d in daily.index],
+                      "close": rl(daily["Close"], 2), "volume": rl(daily["Volume"], 0)} if daily is not None else None,
+        })
+
+    idx = bars("1d", INDEX_TICKER)
+    out = {
+        "fetched_at": meta["fetched_at"],
+        "source": meta["source"],
+        "quality_threshold": QUALITY_THRESHOLD,
+        "index": {"name": "NIFTY 50", "last_close": r(idx["Close"].iloc[-1], 2), "date": str(idx.index[-1].date()),
+                  "change": r(idx["Close"].iloc[-1] / idx["Close"].iloc[-2] - 1)} if idx is not None else None,
+        "stocks": rows,
+    }
+    (OUT_DIR / "decision.json").write_text(json.dumps(out, separators=(",", ":")))
 
 
 def load_ohlcv(ticker: str) -> pd.DataFrame:
@@ -186,6 +274,7 @@ def main() -> None:
         "phase2": table(p2),
     }
     (OUT_DIR / "summary.json").write_text(json.dumps(summary, separators=(",", ":")))
+    build_decision()
     print(f"wrote {OUT_DIR}")
 
 
