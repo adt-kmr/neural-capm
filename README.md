@@ -643,6 +643,17 @@ python -m neural_capm.data.macro_features
 
 # Running the Project
 
+## Demo Terminal
+
+A static web dashboard in `app/` showcases the current state of the project: market overview, a trend screener (5/20 and 50/200 SMA crossovers with volume confirmation, replayable on any past date), instrument pages, an interactive Kalman beta lab, the co-movement network, Phase 1 and 2 results, the fundamental checklist, and the roadmap.
+
+```bash
+python scripts/build_demo_data.py        # regenerate app/data from data/raw and results/tables
+python -m http.server 8000 --directory app
+```
+
+Then open http://localhost:8000. A prebuilt dataset is committed in `app/data`, so the second command alone is enough to view the demo. The plan for turning this into a live NIFTY 500 screener is in [`docs/development_phases.md`](docs/development_phases.md).
+
 ## Reproduce Phase 1 Results
 
 ```bash
