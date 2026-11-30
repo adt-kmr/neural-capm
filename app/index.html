@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neural CAPM Terminal</title>
+  <meta name="description" content="Research terminal for time-varying beta, trend signals and stock screening on the NIFTY universe.">
+  <link rel="stylesheet" href="assets/styles.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 22 L13 15 L18 19 L25 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <div>
+          <div class="brand-name">Neural CAPM</div>
+          <div class="brand-sub">Research Terminal</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <div class="nav-section">Markets</div>
+        <a href="#/overview" data-route="overview"><span data-icon="grid"></span>Overview</a>
+        <a href="#/screener" data-route="screener"><span data-icon="filter"></span>Trend Screener</a>
+        <a href="#/fundamentals" data-route="fundamentals"><span data-icon="clipboard"></span>Fundamental Screen</a>
+        <div class="nav-section">Risk Research</div>
+        <a href="#/beta" data-route="beta"><span data-icon="activity"></span>Beta Lab</a>
+        <a href="#/structure" data-route="structure"><span data-icon="network"></span>Market Structure</a>
+        <a href="#/results" data-route="results"><span data-icon="table"></span>Research Results</a>
+        <div class="nav-section">Project</div>
+        <a href="#/roadmap" data-route="roadmap"><span data-icon="flag"></span>Roadmap</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div>Data: end-of-day snapshot</div>
+        <div id="data-range">Loading</div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Toggle navigation"><span data-icon="menu"></span></button>
+        <div class="topbar-title">
+          <h1 id="page-title">Overview</h1>
+          <div class="crumb" id="page-sub"></div>
+        </div>
+        <div class="topbar-right">
+          <div class="ticker-strip" id="index-strip"></div>
+          <span class="tag tag-neutral" title="The demo runs on stored end-of-day data. Live feeds arrive in a later phase.">EOD Snapshot</span>
+          <button class="icon-btn" id="theme-btn" aria-label="Switch colour theme" title="Switch colour theme"><span data-icon="contrast"></span></button>
+        </div>
+      </header>
+
+      <main class="content" id="view" aria-live="polite">
+        <div class="loading">Loading dataset</div>
+      </main>
+
+      <footer class="footer">
+        Research demonstration built from stored historical data. Signals and metrics shown here are not investment advice.
+      </footer>
+    </div>
+  </div>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+
+  <script src="assets/signals.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
