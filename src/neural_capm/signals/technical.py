@@ -161,3 +161,88 @@ def _safe_float(x) -> float | None:
 
 def _last_float(s: pd.Series) -> float | None:
     return _safe_float(s.iloc[-1]) if len(s) else None
+
+
+def compute_rsi(close: pd.Series, window: int = 14) -> pd.Series:
+    """Wilder's Relative Strength Index (0-100). NaN until `window` changes exist."""
+    delta = close.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1 / window, adjust=False, min_periods=window).mean()
+    avg_loss = loss.ewm(alpha=1 / window, adjust=False, min_periods=window).mean()
+    rs = avg_gain / avg_loss
+    rsi = 100 - 100 / (1 + rs)
+    rsi[(avg_loss == 0) & avg_gain.notna()] = 100.0
+    return rsi
+
+
+def golden_cross_outlook(close: pd.Series, fast: int = 50, slow: int = 200, horizon: int = 60) -> dict:
+    """
+    Where the fast/slow moving-average pair stands and how close the next
+    cross is.
+
+    - state: "golden" (fast above slow) or "death" (fast below slow)
+    - last_cross: most recent cross, its type and bars ago
+    - gap: fast / slow - 1
+    - sessions_if_flat: sessions until the next cross if price stays at the
+      last close (deterministic projection; None if not within `horizon`)
+    - trigger_price: close needed at the NEXT session to cross immediately
+    - likelihood: High (<= 10 sessions if flat), Medium (<= 30), Low otherwise
+    """
+    c = close.dropna().to_numpy(dtype=float)
+    if len(c) < slow + 1:
+        return {"state": None, "gap": None, "last_cross": None, "sessions_if_flat": None,
+                "trigger_price": None, "likelihood": None}
+
+    f = compute_sma(close.dropna(), fast)
+    s = compute_sma(close.dropna(), slow)
+    x = detect_crossovers(f, s)
+    nz = np.flatnonzero(x.to_numpy())
+    last = None
+    if len(nz):
+        pos = int(nz[-1])
+        last = {"type": "golden" if x.iloc[pos] > 0 else "death", "bars_ago": int(len(x) - 1 - pos),
+                "date": str(x.index[pos])[:10]}
+
+    fv, sv = float(f.iloc[-1]), float(s.iloc[-1])
+    state = "golden" if fv > sv else "death"
+
+    # price P at the next bar that makes the two averages equal:
+    # (S_f - c[-fast] + P)/fast = (S_s - c[-slow] + P)/slow
+    sum_f, sum_s = c[-fast:].sum(), c[-slow:].sum()
+    num = (sum_s - c[-slow]) / slow - (sum_f - c[-fast]) / fast
+    den = 1 / fast - 1 / slow
+    trigger = num / den
+
+    # flat-price projection
+    p = c[-1]
+    sessions = None
+    window = np.concatenate([c, np.full(horizon, p)])
+    n = len(c)
+    for k in range(1, horizon + 1):
+        end = n + k
+        fk = window[end - fast:end].mean()
+        sk = window[end - slow:end].mean()
+        if (state == "death" and fk > sk) or (state == "golden" and fk < sk):
+            sessions = k
+            break
+
+    if sessions is None:
+        likelihood = "Low"
+    elif sessions <= 10:
+        likelihood = "High"
+    elif sessions <= 30:
+        likelihood = "Medium"
+    else:
+        likelihood = "Low"
+
+    return {
+        "state": state,
+        "gap": fv / sv - 1,
+        "fast_value": fv,
+        "slow_value": sv,
+        "last_cross": last,
+        "sessions_if_flat": sessions,
+        "trigger_price": float(trigger) if np.isfinite(trigger) and trigger > 0 else None,
+        "likelihood": likelihood,
+    }

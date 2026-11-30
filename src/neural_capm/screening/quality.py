@@ -32,6 +32,10 @@ LINE_ITEMS = {
     "current_liabilities": ("balance_sheet", ["Current Liabilities"]),
     "operating_cf": ("cashflow", ["Operating Cash Flow"]),
     "free_cf": ("cashflow", ["Free Cash Flow"]),
+    "ebitda": ("financials", ["EBITDA", "Normalized EBITDA"]),
+    "tax_rate": ("financials", ["Tax Rate For Calcs"]),
+    "current_assets": ("balance_sheet", ["Current Assets"]),
+    "invested_capital": ("balance_sheet", ["Invested Capital"]),
 }
 
 
