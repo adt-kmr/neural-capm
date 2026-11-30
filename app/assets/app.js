@@ -22,6 +22,9 @@
     minus: '<path d="M6 12h12"/>',
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
+    target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="0.8" fill="currentColor"/>',
+    alert: '<path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+    info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.3"/>',
     lock: '<rect x="5" y="11" width="14" height="10" rx="1"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   };
   function icon(name) {
@@ -142,9 +145,10 @@
 
   // ------------------------------------------------------------------ router
   const routes = {
+    decision: { title: "What and When to Buy", sub: "Quality checklist and multi-timeframe trend, combined into one verdict", render: renderDecision, live: true },
     overview: { title: "Market Overview", sub: "NIFTY universe under study", render: renderOverview },
     screener: { title: "Trend Screener", sub: "When to buy: SMA crossover with volume confirmation", render: renderScreener },
-    fundamentals: { title: "Fundamental Screen", sub: "What to buy: quality checklist", render: renderFundamentals },
+    fundamentals: { title: "Fundamental Screen", sub: "What to buy: quality checklist", render: renderFundamentals, live: true },
     beta: { title: "Beta Lab", sub: "Time-varying systematic risk, interactive", render: renderBeta },
     structure: { title: "Market Structure", sub: "Co-movement across the universe", render: renderStructure },
     results: { title: "Research Results", sub: "Phase 1 and Phase 2 findings", render: renderResults },
@@ -160,6 +164,9 @@
     $("#sidebar").classList.remove("open");
     $("#page-title").textContent = r.title;
     $("#page-sub").textContent = r.sub;
+    const tag = $("#data-tag");
+    tag.textContent = r.live ? "Delayed market data" : "Research snapshot to Dec 2024";
+    tag.title = r.live ? "Yahoo Finance data fetched by scripts/fetch_market_data.py. Not a live feed." : "Stored end-of-day data used by the research phases.";
     const view = $("#view");
     view.innerHTML = "";
     try {
@@ -170,6 +177,187 @@
     }
     hydrateIcons(view);
     window.scrollTo(0, 0);
+  }
+
+  // ------------------------------------------------------------------ decision (what + when)
+  const TFS = ["1d", "1h", "15m", "5m"];
+  const TF_LABEL = { "1d": "1D", "1h": "1H", "15m": "15M", "5m": "5M" };
+  const TF_WEIGHTS = { "1d": 4, "1h": 3, "15m": 2, "5m": 1 };
+  const VERDICT = {
+    BUY: ["tag-good", "up", "Buy"],
+    WATCHLIST: ["tag-accent", "eye", "Watchlist"],
+    WAIT: ["tag-warn", "clock", "Wait"],
+    SPECULATIVE: ["tag-warn", "alert", "Speculative"],
+    AVOID: ["tag-bad", "cross", "Avoid"],
+    IGNORE: ["tag-neutral", "minus", "Ignore"],
+  };
+  const verdictTag = v => { const [c, i, l] = VERDICT[v] || VERDICT.IGNORE; return `<span class="tag ${c}">${icon(i)}${l}</span>`; };
+  const decisionState = { threshold: null, selected: null };
+
+  // Mirror of neural_capm.screening.decision.decide
+  function decideJS(qScore, tfs, threshold) {
+    const d = tfs["1d"];
+    const dailyUp = !!(d && d.long.trend === "up"), dailyDown = !!(d && d.long.trend === "down");
+    const triggers = TFS.filter(t => tfs[t] && tfs[t].signal === "BUY");
+    const sells = TFS.filter(t => tfs[t] && tfs[t].signal === "SELL");
+    const ok = qScore != null && qScore >= threshold;
+    const names = triggers.map(t => TF_LABEL[t]).join(", ");
+    let verdict, reason;
+    if (ok) {
+      if (dailyUp && triggers.length) { verdict = "BUY"; reason = `Quality passes, daily 50/200 trend is up, confirmed entry on ${names}`; }
+      else if (dailyUp) { verdict = "WATCHLIST"; reason = "Quality passes and the daily trend is up; wait for a volume-confirmed 5/20 cross"; }
+      else { verdict = "WAIT"; reason = "Quality passes but the daily 50/200 trend is not up"; }
+    } else if (dailyUp && triggers.length) { verdict = "SPECULATIVE"; reason = `Trend entry on ${names}, but quality is below the threshold`; }
+    else if (sells.length || dailyDown) { verdict = "AVOID"; reason = "Quality below threshold and the trend is down"; }
+    else { verdict = "IGNORE"; reason = "Quality below threshold"; }
+    return { verdict, reason, quality_ok: ok, daily_trend_up: dailyUp, triggers };
+  }
+
+  function tfCell(s) {
+    if (!s) return '<span class="dim">–</span>';
+    const arrow = t => t === "up" ? `<span class="pos">${icon("up")}</span>` : t === "down" ? `<span class="neg">${icon("down")}</span>` : '<span class="dim">·</span>';
+    const tipTxt = `5/20 ${s.short.trend || "warm-up"}, 50/200 ${s.long.trend || "warm-up"}`;
+    return `<div class="tf-cell" title="${tipTxt}"><span class="tf-arrows">${arrow(s.short.trend)}${arrow(s.long.trend)}</span>${signalTag(s.signal)}</div>`;
+  }
+
+  function qualityBar(q, threshold) {
+    if (q.score == null) return '<span class="dim">No data</span>';
+    const pct = Math.round(q.score * 100);
+    return `<div class="qbar"><div class="qbar-track"><i style="width:${pct}%" class="${q.score >= threshold ? "ok" : ""}"></i><b style="left:${threshold * 100}%"></b></div>
+      <span class="num">${q.passed}/${q.applicable}</span></div>`;
+  }
+
+  async function renderDecision(view) {
+    let D;
+    try { D = state.decision || (state.decision = await getJSON("data/decision.json")); }
+    catch (e) {
+      view.innerHTML = `<div class="callout warn">No decision dataset found. Run <code>python scripts/fetch_market_data.py</code> and then <code>python scripts/build_demo_data.py</code>.</div>`;
+      return;
+    }
+    if (decisionState.threshold == null) decisionState.threshold = D.quality_threshold;
+    const fetched = new Date(D.fetched_at);
+    const fetchedTxt = fetched.toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }) + " IST";
+    const fy = D.stocks[0]?.fiscal_years || [];
+    const fyTxt = fy.length ? `FY${fy[0].slice(0, 4)} to FY${fy[fy.length - 1].slice(0, 4)}` : "n/a";
+
+    view.innerHTML = `
+      <div class="callout">${icon("info")} Data from ${esc(D.source)}, fetched ${fetchedTxt}. Intraday bars run to the last completed bar before that time; fundamentals use annual reports ${fyTxt}. Yahoo fundamentals are unofficial and can differ from company filings (bank balance sheets especially), so verify before acting. This is a screening aid, not investment advice.</div>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Conclusion</h2><span class="sub" id="dc-sub"></span><span class="spacer"></span>
+          <div class="field" style="flex-direction:row;align-items:center;gap:10px"><label for="dc-thr">Quality pass mark</label>
+            <input type="range" id="dc-thr" min="0.4" max="0.95" step="0.05" value="${decisionState.threshold}"><b id="dc-thr-v" class="num"></b></div></div>
+        <div class="panel-body"><div class="matrix" id="dc-matrix"></div></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Screen by stock</h2><span class="sub">Arrows show the 5/20 and 50/200 trend on each timeframe. Select a row for the full reasoning.</span></div>
+        <div class="panel-body flush table-wrap" id="dc-table"></div>
+      </section>
+
+      <div id="dc-detail"></div>`;
+
+    const thr = $("#dc-thr");
+    const compute = () => {
+      const t = decisionState.threshold;
+      $("#dc-thr-v").textContent = Math.round(t * 100) + "%";
+      const rows = D.stocks.map(s => ({ s, d: decideJS(s.quality.score, s.timeframes, t) }));
+      const order = { BUY: 0, WATCHLIST: 1, SPECULATIVE: 2, WAIT: 3, IGNORE: 4, AVOID: 5 };
+      rows.sort((a, b) => order[a.d.verdict] - order[b.d.verdict] || (b.s.decision.timing_score ?? -999) - (a.s.decision.timing_score ?? -999));
+
+      const nPass = rows.filter(r => r.d.quality_ok).length, nUp = rows.filter(r => r.d.daily_trend_up).length;
+      const nTrig = rows.filter(r => r.d.triggers.length).length, nBuy = rows.filter(r => r.d.verdict === "BUY").length;
+      $("#dc-sub").textContent = `${nPass} of ${rows.length} pass quality · ${nUp} in a daily uptrend · ${nTrig} with an entry trigger · ${nBuy} buy`;
+
+      // matrix: rows = quality, cols = timing state
+      const col = r => r.d.daily_trend_up ? (r.d.triggers.length ? 0 : 1) : 2;
+      const cell = (ok, c) => rows.filter(r => r.d.quality_ok === ok && col(r) === c);
+      const chips = list => list.length ? list.map(r => `<button class="chip" data-sym="${r.s.symbol}">${r.s.symbol}</button>`).join("") : '<span class="dim">None</span>';
+      const head = ["Daily trend up, entry confirmed", "Daily trend up, no entry yet", "Daily trend not up"];
+      const verdictFor = (ok, c, list) => ok ? ["BUY", "WATCHLIST", "WAIT"][c] : (c === 0 ? "SPECULATIVE" : c === 1 ? "IGNORE" : (list.some(r => r.d.verdict === "AVOID") ? "AVOID" : "IGNORE"));
+      const desc = {
+        BUY: "Good business, right time", WATCHLIST: "Good business, wait for the trigger", WAIT: "Good business, wrong time",
+        SPECULATIVE: "Momentum only", IGNORE: "Not on the list", AVOID: "Weak business in a downtrend",
+      };
+      $("#dc-matrix").innerHTML = `
+        <div class="mx-corner"></div>${head.map(h => `<div class="mx-head">${h}</div>`).join("")}
+        ${[true, false].map(ok => `<div class="mx-row">${ok ? "Quality passes" : "Quality below mark"}<span>What to buy</span></div>${[0, 1, 2].map(c => {
+          const list = cell(ok, c), v = verdictFor(ok, c, list);
+          return `<div class="mx-cell ${ok && c === 0 ? "mx-best" : ""}"><div class="mx-v">${verdictTag(v)}<span class="dim">${desc[v]}</span></div><div class="chips">${chips(list)}</div></div>`;
+        }).join("")}`).join("")}`;
+
+      $("#dc-table").innerHTML = `<table class="data">
+        <thead><tr><th>Instrument</th><th class="num">Price</th><th>What: quality</th>${TFS.map(t => `<th>${TF_LABEL[t]}</th>`).join("")}<th class="num">Timing</th><th>Verdict</th><th>Reason</th></tr></thead>
+        <tbody>${rows.map(({ s, d }) => `<tr class="clickable ${decisionState.selected === s.symbol ? "sel" : ""}" data-sym="${s.symbol}">
+          <td><div class="sym">${s.symbol}</div><div class="sym-sub">${esc(s.sector)}</div></td>
+          <td class="num">${fmt.num(s.last_price)}<div class="${signCls(s.change)}" style="font-size:12px">${fmt.pct(s.change)}</div></td>
+          <td>${qualityBar(s.quality, t)}</td>
+          ${TFS.map(tf => `<td>${tfCell(s.timeframes[tf])}</td>`).join("")}
+          <td class="num ${signCls(s.decision.timing_score)}">${s.decision.timing_score == null ? "–" : (s.decision.timing_score > 0 ? "+" : "") + s.decision.timing_score.toFixed(0)}</td>
+          <td>${verdictTag(d.verdict)}</td>
+          <td class="dim" style="white-space:normal;min-width:220px;font-size:12.5px">${esc(d.reason)}</td></tr>`).join("")}</tbody></table>`;
+
+      view.querySelectorAll("[data-sym]").forEach(el => el.addEventListener("click", () => { decisionState.selected = el.dataset.sym; compute(); renderDetail(); }));
+      hydrateIcons(view);
+    };
+
+    const renderDetail = (scroll = true) => {
+      const box = $("#dc-detail");
+      const s = D.stocks.find(x => x.symbol === decisionState.selected);
+      destroyCharts();
+      if (!s) { box.innerHTML = ""; return; }
+      const d = decideJS(s.quality.score, s.timeframes, decisionState.threshold);
+      const groups = [...new Set(s.quality.rules.map(r => r.group))];
+      const st = r => r.status === "pass" ? `<span class="tag tag-good">${icon("check")}Pass</span>` : r.status === "fail" ? `<span class="tag tag-bad">${icon("cross")}Fail</span>` : '<span class="tag tag-neutral">N/A</span>';
+      const crossTxt = c => c ? `${c.direction === "bullish" ? "Bullish" : "Bearish"} <span class="dim">${c.time && c.time !== "00:00" ? fmt.date(c.date) + " " + c.time : fmt.date(c.date)}, ${c.bars_ago} bars ago, ${c.volume_ratio != null ? c.volume_ratio.toFixed(2) + "x vol" : "vol n/a"}</span>` : '<span class="dim">None in window</span>';
+
+      box.innerHTML = `
+        <section class="panel" id="dc-detail-panel">
+          <div class="panel-head"><h2>${s.symbol} &middot; ${esc(s.name)}</h2><span class="sub">${esc(s.sector)} &middot; ${s.quality.ruleset === "financials" ? "bank checklist" : "standard checklist"}</span><span class="spacer"></span>${verdictTag(d.verdict)}</div>
+          <div class="panel-body"><div class="callout ${d.verdict === "BUY" ? "" : "warn"}"><b>${esc(d.reason)}.</b> Quality ${s.quality.passed} of ${s.quality.applicable} rules (${Math.round(s.quality.score * 100)}%, pass mark ${Math.round(decisionState.threshold * 100)}%). Timing score ${s.decision.timing_score > 0 ? "+" : ""}${s.decision.timing_score} on a scale of -100 to +100.</div></div>
+          <div class="grid" style="padding:0 18px 18px">
+            <div class="panel">
+              <div class="panel-head"><h2>What to buy: checklist</h2><span class="sub">Annual reports ${esc(s.fiscal_years[0] || "")} to ${esc(s.fiscal_years[s.fiscal_years.length - 1] || "")}</span></div>
+              <div class="panel-body flush table-wrap"><table class="data"><thead><tr><th>Rule</th><th class="num">Value</th><th>Threshold</th><th>Result</th></tr></thead>
+              <tbody>${groups.map(g => `<tr><td colspan="4" class="grp">${esc(g)}</td></tr>` + s.quality.rules.filter(r => r.group === g).map(r =>
+                `<tr><td>${esc(r.label)}</td><td class="num">${r.display ? esc(r.display) : '<span class="dim">Not available</span>'}</td><td class="dim">${esc(r.threshold)}</td><td>${st(r)}</td></tr>`).join("")).join("")}</tbody></table></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>When to buy: timeframes</h2><span class="sub">Last completed bar on each timeframe</span></div>
+              <div class="panel-body flush table-wrap"><table class="data"><thead><tr><th>TF</th><th>5/20 (short)</th><th>50/200 (long)</th><th>Vol confirmed</th><th>State</th></tr></thead>
+              <tbody>${TFS.map(tf => { const x = s.timeframes[tf]; if (!x) return ""; return `<tr>
+                <td><b>${TF_LABEL[tf]}</b><div class="sym-sub">${esc(x.last_bar)}</div></td>
+                <td>${trendTag(x.short.trend)}<div style="font-size:12px;margin-top:3px">${crossTxt(x.short.last_cross)}</div></td>
+                <td>${trendTag(x.long.trend)}<div style="font-size:12px;margin-top:3px">${crossTxt(x.long.last_cross)}</div></td>
+                <td>${boolTag(x.volume_confirmed)}</td><td>${signalTag(x.signal)}</td></tr>`; }).join("")}</tbody></table></div>
+              <div class="panel-body note">Intraday volume is compared with the same time of day over the previous 20 sessions; daily volume with the previous 20 days. A cross is fresh for 5 bars.</div>
+            </div>
+          </div>
+          <div class="panel-body" style="padding-top:0">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px"><b style="font-size:14px">Daily price, last 12 months</b>
+              ${legendHTML([["Close", css("--ink")], ["SMA 50", css("--series-3")], ["SMA 200", css("--series-4")]])}</div>
+            <div class="chart-box"><canvas id="dc-chart" aria-label="Daily close with 50 and 200 day averages"></canvas></div>
+          </div>
+        </section>`;
+      hydrateIcons(box);
+      if (s.daily) {
+        const c = s.daily.close, i0 = Math.max(0, c.length - 252);
+        const s50 = Signals.sma(c, 50), s200 = Signals.sma(c, 200);
+        makeChart($("#dc-chart"), {
+          type: "line",
+          data: { labels: s.daily.dates.slice(i0), datasets: [
+            line("Close", c.slice(i0), css("--ink"), { borderWidth: 1.5 }),
+            line("SMA 50", s50.slice(i0), css("--series-3")),
+            line("SMA 200", s200.slice(i0), css("--series-4")),
+          ] },
+          options: baseOptions({ plugins: { tooltip: { callbacks: { label: c => ` ${c.dataset.label}  ${fmt.num(c.parsed.y)}` } } } }),
+        });
+      }
+      if (scroll) $("#dc-detail-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+
+    thr.addEventListener("input", () => { decisionState.threshold = Number(thr.value); compute(); if (decisionState.selected) renderDetail(false); });
+    compute();
   }
 
   // ------------------------------------------------------------------ overview
@@ -206,6 +394,7 @@
               ["Phase 1", "Classical beta baselines", "Complete", "tag-good"],
               ["Phase 2", "LSTM beta estimation", "Complete", "tag-good"],
               ["Demo", "Terminal and trend signal core", "Complete", "tag-good"],
+              ["Demo", "What and when to buy on delayed data", "Complete", "tag-good"],
               ["Next", "NIFTY 500 data platform", "Planned", "tag-neutral"],
               ["Next", "Intraday bars and live screener", "Planned", "tag-neutral"],
               ["Next", "Fundamental quality screen", "Planned", "tag-neutral"],
@@ -270,7 +459,7 @@
         <div class="panel-body">
           <div class="controls">
             <div class="field"><label>Timeframe</label>
-              <div class="seg" id="tf">${["5m", "15m", "1H", "1D"].map(t => `<button data-tf="${t}" ${t !== "1D" ? 'disabled title="Requires the intraday market-data feed (roadmap phase 2)"' : 'class="on"'}>${t}</button>`).join("")}</div></div>
+              <div class="seg" id="tf">${["5m", "15m", "1H", "1D"].map(t => `<button data-tf="${t}" ${t !== "1D" ? 'disabled title="This page replays the research dataset (daily only). Intraday timeframes are on the What and When to Buy page."' : 'class="on"'}>${t}</button>`).join("")}</div></div>
             <div class="field"><label>Short-term pair</label><div><input type="number" id="p-sf" min="2" max="50" value="${P.shortFast}"> / <input type="number" id="p-ss" min="3" max="100" value="${P.shortSlow}"></div></div>
             <div class="field"><label>Long-term pair</label><div><input type="number" id="p-lf" min="10" max="150" value="${P.longFast}"> / <input type="number" id="p-ls" min="20" max="400" value="${P.longSlow}"></div></div>
             <div class="field"><label>Volume multiple</label><input type="number" id="p-vt" min="1" max="5" step="0.1" value="${P.volThreshold}"></div>
@@ -556,7 +745,7 @@
     const steps = [0, 1, 2, 3, 4, 5, 6].map(i => css(`--seq-${i}`));
     const lo = 0, hi = 0.8;
     const color = v => steps[Math.max(0, Math.min(6, Math.floor((v - lo) / (hi - lo) * 7)))];
-    const darkText = i => document.documentElement.dataset.theme === "dark" || (matchMedia("(prefers-color-scheme: dark)").matches && document.documentElement.dataset.theme !== "light") ? i >= 4 : i <= 2;
+    const darkText = i => i <= 2;
     const sector = Object.fromEntries(s.universe.map(u => [u.ticker, u.sector]));
 
     // strongest pairs
@@ -642,55 +831,69 @@
 
   // ------------------------------------------------------------------ fundamentals
   const FUNDAMENTALS = [
-    ["Profitability and capital efficiency", [
-      ["Return on equity (ROE)", "> 15%", "3Y average and latest year", "Net profit / average shareholders' equity"],
-      ["Return on capital employed (ROCE)", "> 15–20%", "3Y average", "EBIT / (equity + debt)"],
-      ["Operating margin trend", "Stable or rising", "5 years", "Slope and dispersion of EBITDA margin"],
-      ["Net profit margin trend", "Stable or rising", "5 years", "Slope and dispersion of PAT margin"],
+    ["Profitability", [
+      ["roe", "Return on equity (ROE)", "> 15%", "Latest year", "Net profit / average shareholders' equity"],
+      ["roce", "Return on capital employed (ROCE)", "> 15%", "Latest year", "EBIT / (total assets - current liabilities). Not applied to banks"],
+      ["roa", "Return on assets (banks only)", "> 1%", "Trailing 12M", "Replaces ROCE and leverage rules for banks"],
+      ["op_margin", "Operating margin trend", "Not down > 1 pp", "3Y", "Change in operating income / revenue. Not applied to banks"],
+      ["net_margin", "Net profit margin trend", "Not down > 1 pp", "3Y", "Change in net income / revenue"],
     ]],
-    ["Revenue and earnings growth", [
-      ["Revenue CAGR", "> 10–15%", "3Y and 5Y", "Compound growth with a consistency check (no more than one down year)"],
-      ["EPS growth", "> 10%", "3Y and 5Y CAGR", "Diluted EPS, adjusted for splits and bonuses"],
+    ["Growth", [
+      ["revenue_cagr", "Revenue CAGR", "> 10%", "3Y", "Compound annual growth of total revenue"],
+      ["eps_cagr", "EPS growth", "> 10%", "3Y CAGR", "Diluted EPS"],
     ]],
-    ["Balance sheet strength and cash flow", [
-      ["Debt to equity", "< 0.5 to 1.0", "Latest", "Not applied to banks and NBFCs (capital adequacy instead)"],
-      ["Interest coverage", "> 3–5x", "Latest and 3Y min", "EBIT / interest expense"],
-      ["Operating cash flow", "Positive, tracks profit", "5 years", "CFO / PAT above 0.8"],
-      ["Free cash flow", "Positive", "3 of last 5 years", "CFO minus capex"],
+    ["Balance sheet and cash flow", [
+      ["debt_to_equity", "Debt to equity", "< 1.0", "Latest", "Total debt / equity. Not applied to banks"],
+      ["interest_cover", "Interest coverage", "> 3x", "Latest", "EBIT / interest expense; debt-free passes"],
+      ["cash_conversion", "Operating cash flow / net income", "> 0.8", "4 years summed", "Profits backed by cash"],
+      ["fcf", "Free cash flow positive", "60% of years", "4 years", "Operating cash flow minus capex"],
     ]],
     ["Valuation and ownership", [
-      ["Price to earnings", "Reasonable vs sector", "Trailing 12M", "Compared with the sector median and own 5Y median"],
-      ["PEG ratio", "< 1.5", "Forward-looking proxy", "P/E divided by 3Y EPS CAGR"],
-      ["Promoter holding", "High and stable, low pledge", "Last 4 quarters", "Pledged share above 10% is a flag"],
-      ["Institutional backing", "FII + DII rising or stable", "Last 4 quarters", "From quarterly shareholding pattern"],
+      ["pe", "Price to earnings", "< 40", "Trailing 12M", "Absolute cap until sector medians are available"],
+      ["peg", "PEG ratio", "< 1.5", "3Y EPS CAGR", "P/E divided by EPS growth in %; no growth fails"],
+      ["promoter", "Promoter / insider holding", "> 40%", "Latest", "Yahoo insider share as a proxy for promoter holding; pledge not available"],
+      ["institutional", "Institutional holding", "> 25%", "Latest", "FII and DII share"],
     ]],
   ];
-  function renderFundamentals(view) {
+  async function renderFundamentals(view) {
+    let D = null;
+    try { D = state.decision || (state.decision = await getJSON("data/decision.json")); } catch (e) { /* no live data */ }
+    const ruleStats = key => {
+      if (!D) return null;
+      const rs = D.stocks.map(s => s.quality.rules.find(r => r.key === key)).filter(r => r && r.status !== "na");
+      return { pass: rs.filter(r => r.status === "pass").length, n: rs.length };
+    };
+    const allKeys = FUNDAMENTALS.flatMap(([, rows]) => rows.map(r => r[0]));
+    const mark = r => !r || r.status === "na" ? '<span class="dim">–</span>'
+      : r.status === "pass" ? `<span class="pos" title="${esc(r.display || "")}">${icon("check")}</span>` : `<span class="neg" title="${esc(r.display || "")}">${icon("cross")}</span>`;
+    const short = { roe: "ROE", roce: "ROCE", roa: "ROA", op_margin: "OPM", net_margin: "NPM", revenue_cagr: "Rev", eps_cagr: "EPS", debt_to_equity: "D/E", interest_cover: "ICR", cash_conversion: "CFO", fcf: "FCF", pe: "P/E", peg: "PEG", promoter: "Prom", institutional: "Inst" };
+
     view.innerHTML = `
-      <div class="callout warn">${icon("lock")} Fundamental data is not connected yet. This page defines the checklist the screen will run once quarterly financials and shareholding data are ingested (roadmap phase 4). No company scores are shown, so nothing here is estimated or invented.</div>
+      ${D ? `<div class="callout">${icon("info")} Scored on annual reports from Yahoo Finance (fetched ${esc(D.fetched_at.slice(0, 10))}). The combined verdict with timing is on the <a href="#/decision">What and When to Buy</a> page.</div>`
+          : `<div class="callout warn">${icon("lock")} No fundamentals dataset yet. Run <code>python scripts/fetch_market_data.py</code> then <code>python scripts/build_demo_data.py</code>.</div>`}
+      ${D ? `<section class="panel">
+        <div class="panel-head"><h2>Company scorecard</h2><span class="sub">Hover a mark for the value. Banks use their own rule set.</span></div>
+        <div class="panel-body flush table-wrap"><table class="data scorecard">
+          <thead><tr><th>Company</th><th class="num">Score</th>${allKeys.map(k => `<th title="${k}">${short[k]}</th>`).join("")}</tr></thead>
+          <tbody>${D.stocks.slice().sort((a, b) => (b.quality.score ?? -1) - (a.quality.score ?? -1)).map(s => `<tr>
+            <td><div class="sym">${s.symbol}</div><div class="sym-sub">${esc(s.sector)}</div></td>
+            <td class="num"><b>${Math.round(s.quality.score * 100)}%</b> <span class="dim">${s.quality.passed}/${s.quality.applicable}</span></td>
+            ${allKeys.map(k => `<td>${mark(s.quality.rules.find(r => r.key === k))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+      </section>` : ""}
       <section class="panel">
-        <div class="panel-head"><h2>Quality checklist</h2><span class="sub">Each rule is pass or fail. The score is the share of applicable rules passed.</span></div>
+        <div class="panel-head"><h2>Quality checklist</h2><span class="sub">Each rule is pass, fail or not applicable. The score is the share of applicable rules passed.</span></div>
         <div class="panel-body flush table-wrap"><table class="data">
-          <thead><tr><th>Group</th><th>Metric</th><th>Threshold</th><th>Window</th><th>Definition</th><th>Status</th></tr></thead>
-          <tbody>${FUNDAMENTALS.map(([g, rows]) => rows.map((r, i) => `<tr>
-            <td>${i === 0 ? `<b>${esc(g)}</b>` : ""}</td><td>${esc(r[0])}</td><td><b>${esc(r[1])}</b></td><td class="dim">${esc(r[2])}</td>
-            <td class="dim" style="white-space:normal;min-width:240px">${esc(r[3])}</td><td><span class="tag tag-neutral">${icon("clock")}Awaiting data</span></td></tr>`).join("")).join("")}</tbody></table></div>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><h2>How the two screens combine</h2></div>
-        <div class="panel-body flush table-wrap"><table class="data">
-          <thead><tr><th></th><th>Trend screen: Buy</th><th>Trend screen: Watch or Neutral</th><th>Trend screen: Sell</th></tr></thead>
-          <tbody>
-            <tr><td><b>Quality pass</b></td><td>${signalTag("BUY")} <span class="dim">Candidate entry</span></td><td>${signalTag("WATCH")} <span class="dim">Watchlist, wait for timing</span></td><td><span class="dim">Hold off, review on recovery</span></td></tr>
-            <tr><td><b>Quality fail</b></td><td><span class="dim">Momentum only, flagged as speculative</span></td><td>${signalTag("NEUTRAL")} <span class="dim">Ignore</span></td><td>${signalTag("SELL")} <span class="dim">Avoid or exit</span></td></tr>
-          </tbody></table></div>
-        <div class="panel-body note">The fundamental screen answers <b>what</b> to buy and changes quarterly. The trend screen answers <b>when</b> and changes intraday. Kalman beta from the research track adds a risk view on top: position size scales down as beta rises.</div>
+          <thead><tr><th>Group</th><th>Metric</th><th>Threshold</th><th>Window</th><th>Definition</th><th>Universe</th></tr></thead>
+          <tbody>${FUNDAMENTALS.map(([g, rows]) => rows.map((r, i) => { const st = ruleStats(r[0]); return `<tr>
+            <td>${i === 0 ? `<b>${esc(g)}</b>` : ""}</td><td>${esc(r[1])}</td><td><b>${esc(r[2])}</b></td><td class="dim">${esc(r[3])}</td>
+            <td class="dim" style="white-space:normal;min-width:240px">${esc(r[4])}</td>
+            <td>${st ? `<span class="num">${st.pass} of ${st.n} pass</span>` : `<span class="tag tag-neutral">${icon("clock")}Awaiting data</span>`}</td></tr>`; }).join("")).join("")}</tbody></table></div>
       </section>`;
   }
 
   // ------------------------------------------------------------------ roadmap
   const PHASES = [
-    ["0", "Demo terminal and signal core", "This dashboard, tested SMA crossover and volume confirmation module, JSON export from the research code.", "Complete", "tag-good"],
+    ["0", "Demo terminal and signal core", "This dashboard, tested SMA crossover and volume confirmation module, quality checklist and buy-decision page on delayed Yahoo data for 12 stocks.", "Complete", "tag-good"],
     ["1", "NIFTY 500 universe and data platform", "Constituent master, symbol mapping, adjusted daily history for 500 stocks, storage, scheduled updates, data-quality checks.", "Next", "tag-accent"],
     ["2", "Intraday market data", "Broker API (Kite Connect or Upstox), live tick stream, 5m, 15m and 1h bar builder, market calendar, backfill.", "Planned", "tag-neutral"],
     ["3", "Multi-timeframe trend engine", "Incremental SMA and volume state per symbol and timeframe, confluence scoring, signal store, walk-forward backtests with costs.", "Planned", "tag-neutral"],
@@ -718,28 +921,9 @@
       </section>`;
   }
 
-  // ------------------------------------------------------------------ theme + boot
-  function applyTheme(t) {
-    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
-  }
-  function initTheme() {
-    let saved = null;
-    try { saved = localStorage.getItem("ncapm-theme"); } catch (e) { /* storage unavailable */ }
-    applyTheme(saved);
-    $("#theme-btn").addEventListener("click", () => {
-      const dark = document.documentElement.dataset.theme
-        ? document.documentElement.dataset.theme === "dark"
-        : matchMedia("(prefers-color-scheme: dark)").matches;
-      const next = dark ? "light" : "dark";
-      applyTheme(next);
-      try { localStorage.setItem("ncapm-theme", next); } catch (e) { /* ignore */ }
-      route();
-    });
-  }
-
+  // ------------------------------------------------------------------ boot
   async function boot() {
     hydrateIcons(document);
-    initTheme();
     $("#menu-btn").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
     try {
       state.summary = await getJSON("data/summary.json");
