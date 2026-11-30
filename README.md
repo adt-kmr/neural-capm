@@ -648,11 +648,14 @@ python -m neural_capm.data.macro_features
 A static web dashboard in `app/` showcases the current state of the project: market overview, a trend screener (5/20 and 50/200 SMA crossovers with volume confirmation, replayable on any past date), instrument pages, an interactive Kalman beta lab, the co-movement network, Phase 1 and 2 results, the fundamental checklist, and the roadmap.
 
 ```bash
-python scripts/build_demo_data.py        # regenerate app/data from data/raw and results/tables
+python scripts/fetch_market_data.py      # optional: latest delayed bars (5m, 15m, 1h, 1d) and fundamentals into data/live
+python scripts/build_demo_data.py        # regenerate app/data from data/raw, data/live and results/tables
 python -m http.server 8000 --directory app
 ```
 
-Then open http://localhost:8000. A prebuilt dataset is committed in `app/data`, so the second command alone is enough to view the demo. The plan for turning this into a live NIFTY 500 screener is in [`docs/development_phases.md`](docs/development_phases.md).
+Then open http://localhost:8000. A prebuilt dataset is committed in `app/data`, so the last command alone is enough to view the demo.
+
+The **What and When to Buy** page combines a 15-rule fundamental quality checklist (`neural_capm.screening.quality`, with a separate rule set for banks) and the SMA 5/20 and 50/200 trend screen on four timeframes (`neural_capm.signals`) into one verdict per stock (`neural_capm.screening.decision`). It runs on delayed Yahoo Finance data, not a live feed. A full write-up of the system is in [`docs/implementation_report.md`](docs/implementation_report.md). The plan for turning this into a live NIFTY 500 screener is in [`docs/development_phases.md`](docs/development_phases.md).
 
 ## Reproduce Phase 1 Results
 
