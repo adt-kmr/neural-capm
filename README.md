@@ -643,6 +643,17 @@ python -m neural_capm.data.macro_features
 
 # Running the Project
 
+## Investment Engine (MVP)
+
+Ranks all NIFTY 500 companies on 25 fundamental, technical and risk factors with TOPSIS, filters them by the user's risk capacity (Conservative, Moderate, Aggressive), and gives the top 10 with buy, hold or sell and when (50/200-DMA trend, golden-cross outlook, RSI). Prices refresh automatically during market hours.
+
+```bash
+python scripts/fetch_fundamentals.py   # weekly, cached in data/live/fundamentals
+python scripts/serve.py                # http://localhost:8765
+```
+
+Method, factors, weights and limitations: [`docs/mvp_engine.md`](docs/mvp_engine.md).
+
 ## Demo Terminal
 
 A static web dashboard in `app/` showcases the current state of the project: market overview, a trend screener (5/20 and 50/200 SMA crossovers with volume confirmation, replayable on any past date), instrument pages, an interactive Kalman beta lab, the co-movement network, Phase 1 and 2 results, the fundamental checklist, and the roadmap.
