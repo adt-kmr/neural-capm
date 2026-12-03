@@ -1,5 +1,7 @@
 """
-The 25 screening factors, plus return on assets for lenders.
+The screening factors: the original 25, return on assets for lenders, and
+six added for size and recent trend (market cap, 3-year profit and debt,
+last-3-quarter revenue, profit and debt).
 
 Each factor has:
 - a display value (`raw`), e.g. P/E = 24.3, shown to the user as-is;
@@ -17,6 +19,7 @@ from dataclasses import dataclass
 import math
 
 import numpy as np
+import pandas as pd
 
 from neural_capm.screening.quality import compute_metrics
 
@@ -34,8 +37,8 @@ class Factor:
     note: str = ""
 
 
-VAL, PROF, GROW, BAL, CASH, SHR, OWN, TECH, RISK = (
-    "Valuation", "Profitability", "Growth", "Balance sheet", "Cash flow",
+VAL, PROF, GROW, QTR, BAL, CASH, SHR, OWN, TECH, RISK = (
+    "Valuation", "Profitability", "Growth", "Recent quarters", "Balance sheet", "Cash flow",
     "Shareholder return", "Ownership", "Technical", "Risk",
 )
 
@@ -53,9 +56,14 @@ FACTORS: list[Factor] = [
     Factor("net_margin", "Net profit margin", PROF, "Net profitability", unit="%"),
     Factor("revenue_growth", "Revenue growth", GROW, "Business growth", unit="%", note="3Y CAGR"),
     Factor("eps_growth", "EPS growth", GROW, "Earnings growth", unit="%", note="3Y CAGR"),
+    Factor("profit_growth", "Net profit growth", GROW, "Profit trend, last 3 years", unit="%", note="3Y CAGR of net profit; a turnaround from loss counts as +100%, a current loss as -100%"),
+    Factor("revenue_3q", "Revenue, last 3 quarters", QTR, "Recent sales momentum", unit="%", note="Change from 3 quarters ago to the latest quarter"),
+    Factor("profit_3q", "Profit, last 3 quarters", QTR, "Recent profit momentum", unit="%", note="Change in quarterly net profit over 3 quarters, capped at -100% to +200%"),
+    Factor("debt_3q", "Debt, last 3 quarters", QTR, "Recent borrowing", benefit=False, lenders=False, unit="%", note="Change in debt over about 9 months as % of equity; balance sheets are half-yearly in India"),
     Factor("debt_to_equity", "Debt to equity", BAL, "Financial leverage", benefit=False, lenders=False, unit="x"),
     Factor("interest_cover", "Interest coverage", BAL, "Debt servicing ability", lenders=False, unit="x", note="Capped at 50x; debt-free counts as 50x"),
-    Factor("current_ratio", "Current ratio", BAL, "Short-term liquidity", lenders=False, unit="x", note="Capped at 4x"),
+    Factor("current_ratio", "Current ratio (liquidity)", BAL, "Short-term liquidity", lenders=False, unit="x", note="Capped at 4x"),
+    Factor("debt_3y", "Debt, last 3 years", BAL, "Borrowing trend", benefit=False, lenders=False, unit="%", note="Change in debt over 3 years as % of current equity"),
     Factor("ocf", "Operating cash flow", CASH, "Cash generation", lenders=False, unit="%", note="Operating cash flow / revenue, so firms of any size compare"),
     Factor("fcf", "Free cash flow", CASH, "Cash remaining after capex", lenders=False, unit="%", note="Free cash flow yield: FCF / market cap"),
     Factor("cash_conversion", "Cash conversion", CASH, "Earnings quality", lenders=False, unit="x", note="Operating cash flow / net income over 4 years"),
@@ -66,6 +74,7 @@ FACTORS: list[Factor] = [
     Factor("rsi", "RSI (14)", TECH, "Momentum", unit="", note="Best near 55: positive momentum without being overbought"),
     Factor("dma", "50/200 DMA", TECH, "Trend", unit="%", note="Gap between the 50- and 200-day averages"),
     Factor("beta", "Beta", RISK, "Market sensitivity", unit="", note="Dynamic Kalman beta vs NIFTY 50; direction depends on risk profile"),
+    Factor("market_cap", "Market capitalization", RISK, "Company size", unit="cr", note="Ranked on log size: larger companies are steadier"),
 ]
 FACTOR_KEYS = [f.key for f in FACTORS]
 FACTOR_BY_KEY = {f.key: f for f in FACTORS}
@@ -97,9 +106,59 @@ def _div(a, b):
     return a / b if not (math.isnan(a) or math.isnan(b) or b == 0) else math.nan
 
 
-def compute_factors(statements: dict, info: dict, tech: dict, lender: bool) -> dict:
+def _pick_back(points: list, days: int):
+    """Latest (date, value) and the oldest point at most `days` before it."""
+    if len(points) < 2:
+        return None, None
+    end = pd.Timestamp(points[-1][0])
+    older = [p for p in points[:-1] if (end - pd.Timestamp(p[0])).days <= days]
+    return points[-1], (older[0] if older else None)
+
+
+def _change(a, b, lo=-1.0, hi=2.0):
+    """(b - a) / |a|, clipped; NaN when a is missing or zero."""
+    a, b = _f(a), _f(b)
+    if math.isnan(a) or math.isnan(b) or a == 0:
+        return math.nan
+    return float(np.clip((b - a) / abs(a), lo, hi))
+
+
+def recent_trends(statements: dict, quarters: dict | None) -> dict:
+    """3-year profit and debt trend, and last-3-quarter revenue, profit and debt change."""
+    s, q = statements, quarters or {}
+    out = {k: math.nan for k in ("profit_growth", "debt_3y", "revenue_3q", "profit_3q", "debt_3q")}
+    yrs = s.get("years") or []
+    if len(yrs) >= 2:
+        i0 = max(0, len(yrs) - 4)                # 3 years back when four reports exist
+        n = len(yrs) - 1 - i0
+        a, b = _f(s["net_income"][i0]), _f(s["net_income"][-1])
+        if not (math.isnan(a) or math.isnan(b)):
+            if b <= 0:
+                out["profit_growth"] = -1.0
+            elif a <= 0:
+                out["profit_growth"] = 1.0
+            else:
+                out["profit_growth"] = (b / a) ** (1 / n) - 1
+        d0, d1, eq = _f(s["total_debt"][i0]), _f(s["total_debt"][-1]), _f(s["equity"][-1])
+        if not (math.isnan(d0) and math.isnan(d1)) and not math.isnan(eq) and eq > 0:
+            d0, d1 = (0.0 if math.isnan(d0) else d0), (0.0 if math.isnan(d1) else d1)
+            out["debt_3y"] = (d1 - d0) / eq
+    for key, item in (("revenue_3q", "revenue"), ("profit_3q", "net_income")):
+        pts = q.get(item) or []
+        if len(pts) >= 3:
+            out[key] = _change(pts[-3][1], pts[-1][1])
+    last, first = _pick_back(q.get("total_debt") or [], 280)
+    eqs = q.get("equity") or []
+    eq = _f(eqs[-1][1]) if eqs else (_f(s["equity"][-1]) if yrs else math.nan)
+    if last and first and not math.isnan(eq) and eq > 0:
+        out["debt_3q"] = (_f(last[1]) - _f(first[1])) / eq
+    return out
+
+
+def compute_factors(statements: dict, info: dict, tech: dict, lender: bool, quarters: dict | None = None) -> dict:
     """
     statements: from quality.statements_from_yfinance (oldest year first)
+    quarters:   from quality.quarters_from_yfinance (optional)
     info:       Yahoo snapshot fields (trailingPE, priceToBook, ...)
     tech:       {"price", "rsi", "sma50", "sma200", "beta"}
     Returns {"raw": {key: value}, "crit": {key: value}} (NaN when missing or not applicable).
@@ -163,6 +222,9 @@ def compute_factors(statements: dict, info: dict, tech: dict, lender: bool) -> d
     # --- growth
     raw["revenue_growth"] = crit["revenue_growth"] = _f(m.get("revenue_cagr"))
     raw["eps_growth"] = crit["eps_growth"] = g
+    for k, v in recent_trends(s, quarters).items():
+        raw[k] = v
+        crit[k] = float(np.clip(v, -2.0, 2.0)) if k in ("debt_3y", "debt_3q") and not math.isnan(v) else v
 
     # --- balance sheet
     de = _f(m.get("debt_to_equity"))
@@ -210,6 +272,9 @@ def compute_factors(statements: dict, info: dict, tech: dict, lender: bool) -> d
     gap = _div(tech.get("sma50"), tech.get("sma200"))
     raw["dma"] = crit["dma"] = gap - 1 if not math.isnan(gap) else math.nan
     raw["beta"] = crit["beta"] = _f(tech.get("beta"))   # transformed per risk profile
+    mc = _f(info.get("marketCap"))
+    raw["market_cap"] = mc
+    crit["market_cap"] = math.log(mc) if not math.isnan(mc) and mc > 0 else math.nan
 
     for k in FACTOR_KEYS:                       # not-applicable factors are blank
         if not applies(FACTOR_BY_KEY[k], lender):

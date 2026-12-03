@@ -20,7 +20,7 @@ from neural_capm.screening.factors import (
     FACTORS, FACTOR_KEYS, FACTOR_BY_KEY, applies, compute_factors, add_sector_relative, is_lender,
 )
 from neural_capm.screening.profiles import PROFILES, factor_weights, beta_criterion, risk_check
-from neural_capm.screening.quality import statements_from_yfinance
+from neural_capm.screening.quality import statements_from_yfinance, quarters_from_yfinance
 from neural_capm.screening.recommend import recommend, TOP_N
 from neural_capm.screening.topsis import topsis, entropy_weights
 from neural_capm.signals.technical import compute_rsi, compute_sma, golden_cross_outlook
@@ -64,6 +64,35 @@ def load_prices() -> tuple[pd.DataFrame, pd.DataFrame, dict]:
 
 
 # ------------------------------------------------------------------ fundamentals
+
+def load_quarters(ticker: str) -> dict:
+    s = ticker.replace(".", "_")
+
+    def rd(name):
+        try:
+            return pd.read_csv(FUND_DIR / f"{s}_{name}.csv", index_col=0)
+        except Exception:
+            return pd.DataFrame()
+
+    return quarters_from_yfinance(rd("q_financials"), rd("q_balance_sheet"))
+
+
+def _history(st: dict, q: dict) -> dict:
+    """Last 3 years and last 3 quarters of revenue, profit and debt, for display."""
+    yrs = (st.get("years") or [])[-3:]
+    n = len(yrs)
+    return {
+        "years": yrs,
+        "revenue": (st.get("revenue") or [])[-n:] if n else [],
+        "net_income": (st.get("net_income") or [])[-n:] if n else [],
+        "total_debt": (st.get("total_debt") or [])[-n:] if n else [],
+        "quarters": [d for d, _ in (q.get("revenue") or [])[-3:]],
+        "q_revenue": [v for _, v in (q.get("revenue") or [])[-3:]],
+        "q_net_income": [v for _, v in (q.get("net_income") or [])[-3:]],
+        "q_debt_dates": [d for d, _ in (q.get("total_debt") or [])[-3:]],
+        "q_total_debt": [v for _, v in (q.get("total_debt") or [])[-3:]],
+    }
+
 
 def load_fundamentals(ticker: str) -> tuple[dict, dict]:
     s = ticker.replace(".", "_")
@@ -147,13 +176,15 @@ def build(write: bool = True) -> dict:
             continue
         st, info = load_fundamentals(t)
         lender = is_lender(info.get("industry"), u["industry"])
-        f = compute_factors(st, info, tech, lender)
+        qs = load_quarters(t)
+        f = compute_factors(st, info, tech, lender, qs)
         ni = st["net_income"][-1] if st.get("years") else None
         rows.append({
             "symbol": u["symbol"], "ticker": t, "name": info.get("longName") or u["name"],
             "industry": u["industry"], "sub_industry": info.get("industry"), "lender": lender,
             "market_cap": info.get("marketCap"), "net_income": ni,
             "fiscal_years": st.get("years", []),
+            "history": _history(st, qs),
             "debt_to_equity": f["raw"]["debt_to_equity"],
             "factors": f, **{k: v for k, v in tech.items() if k != "golden"}, "golden": tech["golden"],
         })

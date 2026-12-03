@@ -164,8 +164,33 @@ def test_sector_relative_pe():
     assert rows[0]["factors"]["raw"]["sector_pe"] == pytest.approx(med / 0.05)
 
 
-def test_twenty_five_user_factors_plus_roa():
-    assert len(FACTORS) == 26 and "roa" in FACTOR_KEYS
+def test_twenty_five_user_factors_plus_roa_and_trend_factors():
+    added = {"market_cap", "profit_growth", "debt_3y", "revenue_3q", "profit_3q", "debt_3q"}
+    assert len(FACTORS) == 32 and "roa" in FACTOR_KEYS and added <= set(FACTOR_KEYS)
+
+
+def test_recent_trends_years_and_quarters():
+    from neural_capm.screening.factors import recent_trends
+    st = {"years": ["2023", "2024", "2025", "2026"], "net_income": [100, 110, 120, 133.1],
+          "total_debt": [50, 60, 70, 80], "equity": [300, 300, 300, 300]}
+    q = {"revenue": [("2026-03-31", 90), ("2026-06-30", 100), ("2026-09-30", 120)],
+         "net_income": [("2026-03-31", 10), ("2026-06-30", -5), ("2026-09-30", 15)],
+         "total_debt": [("2025-03-31", 10), ("2026-03-31", 40), ("2026-09-30", 70)],
+         "equity": [("2026-09-30", 300)]}
+    t = recent_trends(st, q)
+    assert t["profit_growth"] == pytest.approx(1.331 ** (1 / 3) - 1)
+    assert t["debt_3y"] == pytest.approx(30 / 300)
+    assert t["revenue_3q"] == pytest.approx(120 / 90 - 1)
+    assert t["profit_3q"] == pytest.approx(0.5)
+    assert t["debt_3q"] == pytest.approx(30 / 300)        # 2025-03-31 is older than ~9 months, so skipped
+
+
+def test_recent_trends_loss_and_missing_data():
+    from neural_capm.screening.factors import recent_trends
+    st = {"years": ["2023", "2026"], "net_income": [-10, 5], "total_debt": [None, None], "equity": [100, 100]}
+    t = recent_trends(st, None)
+    assert t["profit_growth"] == 1.0                     # turnaround
+    assert math.isnan(t["debt_3y"]) and math.isnan(t["revenue_3q"]) and math.isnan(t["debt_3q"])
 
 
 # ---------------------------------------------------------------- profiles

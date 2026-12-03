@@ -1,5 +1,5 @@
 """
-Downloads annual statements and company snapshot data for every NIFTY 500
+Downloads annual and quarterly statements and company snapshot data for every NIFTY 500
 constituent into data/live/fundamentals/ (git-ignored).
 
     python scripts/fetch_fundamentals.py              # skip files younger than 7 days
@@ -42,7 +42,8 @@ def stem(ticker: str) -> str:
 
 def is_fresh(ticker: str, max_age_days: float) -> bool:
     p = OUT_DIR / f"{stem(ticker)}_info.json"
-    return p.exists() and (time.time() - p.stat().st_mtime) < max_age_days * 86400
+    q = OUT_DIR / f"{stem(ticker)}_q_financials.csv"     # older caches have no quarterly files
+    return p.exists() and q.exists() and (time.time() - p.stat().st_mtime) < max_age_days * 86400
 
 
 def fetch_one(ticker: str, retries: int = 4) -> str:
@@ -56,6 +57,8 @@ def fetch_one(ticker: str, retries: int = 4) -> str:
             fin.to_csv(OUT_DIR / f"{s}_financials.csv")
             bs.to_csv(OUT_DIR / f"{s}_balance_sheet.csv")
             cf.to_csv(OUT_DIR / f"{s}_cashflow.csv")
+            tk.quarterly_financials.to_csv(OUT_DIR / f"{s}_q_financials.csv")
+            tk.quarterly_balance_sheet.to_csv(OUT_DIR / f"{s}_q_balance_sheet.csv")
             payload = {k: info.get(k) for k in INFO_FIELDS}
             payload["_fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
             (OUT_DIR / f"{s}_info.json").write_text(json.dumps(payload, indent=1))

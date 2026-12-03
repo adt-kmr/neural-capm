@@ -86,10 +86,26 @@
       if (key === "pe" && c && c.factors.crit.pe != null && c.factors.crit.pe <= 0) return '<span class="neg">Loss</span>';
       return '<span class="dim">–</span>';
     }
+    if (f.unit === "cr") return Math.round(v / 1e7).toLocaleString("en-IN") + " Cr";
     if (f.unit === "%") return (v * 100).toFixed(1) + "%";
     if (f.unit === "x") return (key === "pe" ? v.toFixed(1) : v.toFixed(2)) + "x";
     if (key === "rsi") return v.toFixed(0);
     return v.toFixed(2);
+  }
+  function historyPanel(h) {
+    const ui = U();
+    if (!h || (!h.years.length && !h.quarters.length)) return "";
+    const cr = v => v == null ? '<span class="dim">–</span>' : Math.round(v / 1e7).toLocaleString("en-IN");
+    const tbl = (title, heads, rows) => `<div><div class="kpi-label" style="margin-bottom:6px">${title}</div>
+      <table class="data"><thead><tr><th>INR Cr</th>${heads.map(d => `<th class="num">${ui.esc(fmtDate(d))}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(([l, vals]) => `<tr><td>${l}</td>${heads.map((_, i) => `<td class="num">${cr(vals[i])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    const debtQ = h.q_debt_dates.length ? tbl("Debt, latest balance sheets (half-yearly)", h.q_debt_dates, [["Total debt", h.q_total_debt]]) : "";
+    return `<section class="panel"><div class="panel-head"><h2>Revenue, profit and debt</h2><span class="sub">Last 3 years and last 3 quarters</span></div>
+      <div class="panel-body"><div class="grid grid-2">
+        ${h.years.length ? tbl("Annual (fiscal year end)", h.years, [["Revenue", h.revenue], ["Net profit", h.net_income], ["Total debt", h.total_debt]]) : '<div class="dim">No annual reports</div>'}
+        <div>${h.quarters.length ? tbl("Quarterly (quarter end)", h.quarters, [["Revenue", h.q_revenue], ["Net profit", h.q_net_income]]) : '<div class="dim">No quarterly results</div>'}
+        <div style="margin-top:12px">${debtQ}</div></div>
+      </div></div></section>`;
   }
   const ACTIONS = {
     BUY: ["tag-good", "up", "Buy"], ADD: ["tag-good", "up", "Add"], HOLD: ["tag-accent", "check", "Hold"],
@@ -152,7 +168,7 @@
         <div class="panel-body">${profileCards(pk)}</div></section>
 
       <section class="panel">
-        <div class="panel-head"><h2>2. Top ${sc.top_n} to buy</h2><span class="sub">${P.label} profile &middot; ranked from ${P.scored} NIFTY 500 companies on 25 factors (TOPSIS) &middot; ${P.eligible} within your risk limits</span></div>
+        <div class="panel-head"><h2>2. Top ${sc.top_n} to buy</h2><span class="sub">${P.label} profile &middot; ranked from ${P.scored} NIFTY 500 companies on ${sc.factors.length} factors (TOPSIS) &middot; ${P.eligible} within your risk limits</span></div>
         <div class="panel-body flush table-wrap"><table class="data">
           <thead><tr><th class="num">#</th><th>Company</th><th>Score</th><th class="num">Price</th><th class="num">P/E</th><th class="num">ROE</th><th class="num">Rev growth</th><th class="num">Beta</th><th>Trend</th><th>Action</th><th>When</th></tr></thead>
           <tbody>${top.map((c, i) => { const p = c.profiles[pk]; return `<tr class="clickable" data-sym="${c.symbol}">
@@ -378,7 +394,7 @@
     view.innerHTML = `
       <section class="panel"><div class="panel-head"><h2>How the ranking works (TOPSIS)</h2></div>
         <div class="panel-body"><ol class="steps">
-          <li><b>Collect 25 factors</b> for every NIFTY 500 company: valuation, profitability, growth, balance sheet, cash flow, dividend, ownership, trend and beta. Lenders swap ROCE, ROIC and leverage ratios for return on assets.</li>
+          <li><b>Collect ${sc.factors.length} factors</b> for every NIFTY 500 company: valuation, profitability, growth, last-3-quarter trend, balance sheet, cash flow, dividend, ownership, trend, beta and size. Lenders swap ROCE, ROIC and leverage ratios for return on assets.</li>
           <li><b>Make every factor comparable.</b> Ratios that break with negative numbers are inverted (P/E becomes earnings yield, so loss-makers rank last). Extremes are clipped at the 5th and 95th percentiles, then each factor is scaled 0 to 1 where 1 is best.</li>
           <li><b>Weight the factors</b> by your risk profile (table below). Fundamentals get about 90% of the weight.</li>
           <li><b>Measure distance</b> from an ideal company (best on every factor) and from an anti-ideal one (worst on every factor).</li>
@@ -473,7 +489,9 @@
           <div class="note" style="margin-top:8px">Current beta ${c.beta == null ? "–" : c.beta.toFixed(2)}${c.beta_1y_ago != null ? `, one year ago ${c.beta_1y_ago.toFixed(2)}` : ""}. Above 1 means the stock tends to move more than the market.</div></div></section>
       </div>
 
-      <section class="panel"><div class="panel-head"><h2>All 25 factors</h2><span class="sub">${c.lender ? "Lender rule set" : "Standard rule set"} &middot; annual reports ${ui.esc((c.fiscal_years || [])[0] || "–")} to ${ui.esc((c.fiscal_years || []).slice(-1)[0] || "–")} &middot; data coverage ${p.coverage == null ? "–" : Math.round(p.coverage * 100) + "%"}</span></div>
+      ${historyPanel(c.history)}
+
+      <section class="panel"><div class="panel-head"><h2>All ${sc.factors.length} factors</h2><span class="sub">${c.lender ? "Lender rule set" : "Standard rule set"} &middot; annual reports ${ui.esc((c.fiscal_years || [])[0] || "–")} to ${ui.esc((c.fiscal_years || []).slice(-1)[0] || "–")} &middot; data coverage ${p.coverage == null ? "–" : Math.round(p.coverage * 100) + "%"}</span></div>
         <div class="panel-body flush table-wrap"><table class="data"><thead><tr><th>Factor</th><th>Measures</th><th class="num">Value</th><th>Score vs NIFTY 500 (0 to 100)</th><th class="num">Weight</th></tr></thead>
         <tbody>${groups.map(gr => `<tr><td colspan="5" class="grp">${ui.esc(gr)}</td></tr>` + sc.factors.filter(f => f.group === gr).map(f => {
           const ap = appl(f), r = rOf(f.key);
@@ -507,7 +525,7 @@
   window.MVP = {
     routes: {
       picks: { title: "Recommendations", sub: "What to buy, hold or sell, and when, for your risk capacity", render: renderPicks, tag: TAG, tagTitle: TAG_TITLE },
-      rankings: { title: "NIFTY 500 Rankings", sub: "Every company scored on 25 factors with TOPSIS", render: renderRankings, tag: TAG, tagTitle: TAG_TITLE },
+      rankings: { title: "NIFTY 500 Rankings", sub: "Every company scored on 32 factors with TOPSIS", render: renderRankings, tag: TAG, tagTitle: TAG_TITLE },
       golden: { title: "Golden Cross Watch", sub: "50/200-day crossovers: approaching, fresh and at risk", render: renderGolden, tag: TAG, tagTitle: TAG_TITLE },
       weights: { title: "Weightage Analysis", sub: "Factor weights by risk profile, and your own", render: renderWeights, tag: TAG, tagTitle: TAG_TITLE },
       company: { title: "Company", sub: "", render: renderCompany, tag: TAG, tagTitle: TAG_TITLE, navAs: "rankings" },

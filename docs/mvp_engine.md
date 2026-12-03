@@ -1,6 +1,6 @@
 # Investment Engine MVP: NIFTY 500 TOPSIS Screener
 
-Sorts every NIFTY 500 company on 25 factors, returns the top 10 for the user's risk capacity, and says what to buy, hold or sell and when. Fundamentals drive the ranking (about 90% of the weight); the trend decides the timing.
+Sorts every NIFTY 500 company on 32 factors, returns the top 10 for the user's risk capacity, and says what to buy, hold or sell and when. Fundamentals drive the ranking (about 90% of the weight); the trend decides the timing.
 
 ## Run it
 
@@ -18,8 +18,8 @@ python scripts/serve.py                # http://localhost:8765, refreshes prices
 | Universe: official NIFTY 500 list | `configs/universe/nifty500.csv`, `data/universe.py` |
 | Prices: one batched daily download, 2 years | `screening/pipeline.py: fetch_prices` |
 | Technicals: RSI(14), 50/200 DMA, golden-cross outlook, volatility, Kalman beta vs NIFTY 50 | `signals/technical.py`, `finance/kalman_beta.py` |
-| Fundamentals: 4 annual reports + snapshot fields | `scripts/fetch_fundamentals.py`, `screening/quality.py` |
-| 25 factors (+ ROA for lenders) | `screening/factors.py` |
+| Fundamentals: 4 annual reports, about 5 quarterly results + snapshot fields | `scripts/fetch_fundamentals.py`, `screening/quality.py` |
+| 32 factors (25 original, ROA for lenders, 6 size and trend factors) | `screening/factors.py` |
 | TOPSIS ranking per risk profile | `screening/topsis.py`, `screening/profiles.py` |
 | Risk-capacity filter, buy/hold/sell, timing | `screening/profiles.py`, `screening/recommend.py` |
 
@@ -29,15 +29,35 @@ python scripts/serve.py                # http://localhost:8765, refreshes prices
 |---|---|---|
 | Valuation | P/E, PEG, P/B, EV/EBITDA, P/E relative to industry | Ranked through yields (E/P, B/P, EBITDA/EV) so losses rank last; no EPS growth makes PEG worst |
 | Profitability | ROE, ROCE, ROIC, EBITDA margin, net margin, ROA (lenders only) | |
-| Growth | Revenue CAGR, EPS CAGR (3 years) | |
-| Balance sheet | Debt/equity, interest coverage, current ratio | Not applied to lenders |
+| Growth | Revenue CAGR, EPS CAGR, net profit CAGR (3 years) | Turnaround from a loss counts as +100%; a current loss as -100% |
+| Recent quarters | Revenue, profit and debt over the last 3 quarters | Debt uses half-yearly balance sheets (about 9 months back) |
+| Balance sheet | Debt/equity, interest coverage, current ratio (liquidity), debt change over 3 years | Debt change is scaled by equity; not applied to lenders |
 | Cash flow | Operating cash flow / revenue, free cash flow yield, cash conversion | Absolute cash flow is scaled so companies of any size compare; not applied to lenders |
 | Shareholder return | Dividend yield | |
 | Ownership | Promoter holding, promoter pledging, FII/DII holding | Pledging has no data source yet; Yahoo insider share is a proxy for promoter holding |
 | Technical | RSI (best near 55), 50/200 DMA gap | |
-| Risk | Dynamic (Kalman) beta | Lower is better (Conservative), closest to 1 (Moderate), higher is better (Aggressive) |
+| Risk | Dynamic (Kalman) beta, market capitalization (log size, larger is better) | Lower is better (Conservative), closest to 1 (Moderate), higher is better (Aggressive) |
 
 Changes from the original list: absolute operating and free cash flow became cash-flow margin and FCF yield (absolute values only reward size); "Sector P/E" became P/E relative to the industry median; ROA was added so lenders are judged on a profitability measure that fits them.
+
+## Coverage of the 20-factor checklist
+
+All 20 are in the engine. Promoter pledging is defined but has no data source yet, so it is skipped in scoring.
+
+| Checklist factor | Engine factor |
+|---|---|
+| Market capitalization | `market_cap` (also a risk-profile limit) |
+| P/E, Sector P/E, P/B, PEG, Dividend yield | `pe`, `sector_pe`, `pb`, `peg`, `dividend_yield` |
+| ROE, ROCE, Debt-to-equity, Interest coverage | `roe`, `roce`, `debt_to_equity`, `interest_cover` |
+| Liquidity ratio | `current_ratio` |
+| Revenue / Profit / Debt, last 3 years | `revenue_growth`, `profit_growth`, `debt_3y` |
+| Revenue / Profit / Debt, last 3 quarters | `revenue_3q`, `profit_3q`, `debt_3q` |
+| Promoter holding, Promoter pledged % | `promoter` (Yahoo insider proxy), `pledge` (no data) |
+| Beta | `beta` (dynamic Kalman beta) |
+
+Used by the engine but not in the checklist: EV/EBITDA, ROIC, ROA (lenders), EBITDA margin, net margin, EPS growth, operating cash flow margin, free cash flow yield, cash conversion, FII/DII holding, RSI, 50/200 DMA gap.
+
+The company page also shows the raw revenue, net profit and debt for the last 3 years and last 3 quarters.
 
 ## TOPSIS
 
@@ -57,6 +77,7 @@ Entropy weights (data-driven) are computed alongside as a cross-check and shown 
 | Max debt/equity (non-lenders) | 1.0 | 2.0 | none |
 | Min market cap | INR 20,000 Cr | INR 5,000 Cr | none |
 | Profitable in latest year | required | required | required |
+| Recent quarters weight | 5.5% | 8.9% | 10.6% |
 | Heaviest weights | balance sheet, cash flow, valuation | profitability, valuation, growth | growth, profitability, momentum |
 
 ## Actions

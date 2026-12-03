@@ -95,6 +95,34 @@ def statements_from_yfinance(financials: pd.DataFrame, balance_sheet: pd.DataFra
     return out
 
 
+def _series(df: pd.DataFrame, names: list[str]) -> list[tuple[str, float]]:
+    """[(date, value)] oldest first for the first row name present, skipping blanks."""
+    if df is None or df.empty:
+        return []
+    for name in names:
+        if name in df.index:
+            out = [(str(pd.Timestamp(c).date()), _clean(df.at[name, c])) for c in sorted(df.columns)]
+            out = [(d, v) for d, v in out if v is not None]
+            if out:
+                return out
+    return []
+
+
+def quarters_from_yfinance(q_financials: pd.DataFrame, q_balance_sheet: pd.DataFrame) -> dict:
+    """
+    Quarterly revenue and net profit, plus balance-sheet debt and equity.
+    Indian companies publish balance sheets half-yearly, so the quarterly
+    balance sheet usually has one point per six months.
+    Returns {item: [(date, value), ...]} oldest first.
+    """
+    return {
+        "revenue": _series(q_financials, LINE_ITEMS["revenue"][1]),
+        "net_income": _series(q_financials, LINE_ITEMS["net_income"][1]),
+        "total_debt": _series(q_balance_sheet, LINE_ITEMS["total_debt"][1]),
+        "equity": _series(q_balance_sheet, LINE_ITEMS["equity"][1]),
+    }
+
+
 def _cagr(first, last, years):
     if first is None or last is None or years <= 0 or first <= 0 or last <= 0:
         return None
